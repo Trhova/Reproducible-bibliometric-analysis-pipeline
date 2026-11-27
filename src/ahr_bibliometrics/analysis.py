@@ -988,10 +988,11 @@ def write_analysis_outputs(works: pd.DataFrame, stopwords: set[str]) -> dict:
 
     optional_products = _optional_products()
     if optional_products.get("cancer_stance", {}).get("enabled", False):
-        stance_labels, stance_trends, stance_comparison, stance_summary = build_cancer_stance_outputs(works)
+        stance_labels, stance_trends, stance_comparison, stance_summary, stance_audit = build_cancer_stance_outputs(works)
         stance_labels.to_csv(TABLE_DIR / "cancer_stance_labels.csv", index=False)
         stance_trends.to_csv(TABLE_DIR / "cancer_stance_trends.csv", index=False)
         stance_comparison.to_csv(TABLE_DIR / "cancer_stance_model_comparison.csv", index=False)
+        stance_audit.to_csv(TABLE_DIR / "cancer_stance_audit_priority.csv", index=False)
         save_json(TABLE_DIR / "cancer_stance_summary.json", stance_summary)
 
     if optional_products.get("phrase_map", {}).get("enabled", False):

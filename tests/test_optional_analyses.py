@@ -4,6 +4,7 @@ import unittest
 
 from ahr_bibliometrics.optional_analyses import (
     _extract_json_object,
+    _normalize_model_result,
     _normalize_llm_label,
     classify_stance_text,
     extract_phrase_hits,
@@ -61,6 +62,38 @@ class OptionalAnalysesTests(unittest.TestCase):
         self.assertEqual(_normalize_llm_label("anti-tumor"), "anti_tumor")
         self.assertEqual(_normalize_llm_label("context dependent"), "mixed_context")
         self.assertEqual(_normalize_llm_label("something else"), "unclear")
+
+    def test_normalize_model_result_marks_excluded_rows(self) -> None:
+        result = _normalize_model_result(
+            {
+                "is_cancer_framing": False,
+                "exclusion_reason": "incidental_cancer_mention",
+                "ahr_signal_effect": "not_applicable",
+                "label": "unclear",
+                "confidence": 0.7,
+            },
+            {"model_name": "qwen2.5:3b", "prompt_version": "v5"},
+            "abstract",
+        )
+        self.assertFalse(result["is_cancer_framing"])
+        self.assertEqual(result["final_plot_label"], "excluded_not_cancer_framing")
+        self.assertEqual(result["exclusion_reason"], "incidental_cancer_mention")
+
+    def test_normalize_model_result_derives_label_from_signal_effect(self) -> None:
+        result = _normalize_model_result(
+            {
+                "is_cancer_framing": True,
+                "exclusion_reason": "none",
+                "ahr_signal_effect": "worsens_cancer",
+                "label": "anti_tumor",
+                "confidence": 0.95,
+            },
+            {"model_name": "qwen2.5:7b", "prompt_version": "v8"},
+            "abstract",
+        )
+        self.assertEqual(result["model_raw_label"], "anti_tumor")
+        self.assertEqual(result["model_label"], "pro_tumor")
+        self.assertEqual(result["final_plot_label"], "pro_tumor")
 
 
 if __name__ == "__main__":

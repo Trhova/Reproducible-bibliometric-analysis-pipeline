@@ -237,10 +237,11 @@ def analyze_cancer_stance_only() -> dict:
     if not works_path.exists():
         raise FileNotFoundError("Missing processed works table; run preprocess first.")
     works = load_works(str(works_path))
-    labels, trends, comparison, summary = build_cancer_stance_outputs(works)
+    labels, trends, comparison, summary, audit = build_cancer_stance_outputs(works)
     labels.to_csv(TABLE_DIR / "cancer_stance_labels.csv", index=False)
     trends.to_csv(TABLE_DIR / "cancer_stance_trends.csv", index=False)
     comparison.to_csv(TABLE_DIR / "cancer_stance_model_comparison.csv", index=False)
+    audit.to_csv(TABLE_DIR / "cancer_stance_audit_priority.csv", index=False)
     save_json(TABLE_DIR / "cancer_stance_summary.json", summary)
     return summary
 

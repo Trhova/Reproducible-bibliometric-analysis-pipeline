@@ -11,6 +11,7 @@ import pandas as pd
 import requests
 
 from .config import load_project_config, load_synonyms_config, project_paths, save_json
+from .io_utils import slugify
 from .text_processing import normalize_text, parse_pipe_list
 
 
@@ -19,6 +20,19 @@ STANCE_DISPLAY_LABELS = {
     "anti_tumor": "Anti-tumor framing",
     "mixed_context": "Mixed / context-dependent",
     "unclear": "Unclear",
+}
+
+SIGNAL_EFFECT_TO_LABEL = {
+    "worsens_cancer": "pro_tumor",
+    "improves_cancer_control": "anti_tumor",
+    "context_dependent": "mixed_context",
+    "unclear": "unclear",
+    "not_applicable": "unclear",
+}
+
+FINAL_PLOT_DISPLAY_LABELS = {
+    **STANCE_DISPLAY_LABELS,
+    "excluded_not_cancer_framing": "Excluded: not cancer-framing",
 }
 
 
@@ -42,6 +56,10 @@ def phrase_map_settings() -> dict:
 
 def stance_display_label(key: str) -> str:
     return STANCE_DISPLAY_LABELS.get(key, key.replace("_", " ").title())
+
+
+def final_plot_display_label(key: str) -> str:
+    return FINAL_PLOT_DISPLAY_LABELS.get(key, key.replace("_", " ").title())
 
 
 def extract_phrase_hits(text: str, phrase_patterns: dict[str, list[str]]) -> list[str]:
@@ -250,6 +268,45 @@ def _coerce_confidence(value: object) -> float:
         return math.nan
 
 
+def _coerce_bool(value: object, default: bool = True) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if text in {"true", "1", "yes"}:
+        return True
+    if text in {"false", "0", "no"}:
+        return False
+    return default
+
+
+def _normalize_signal_effect(value: object) -> str:
+    if value is None:
+        return "unclear"
+    text = str(value).strip().lower()
+    mappings = {
+        "worsens_cancer": "worsens_cancer",
+        "worsens cancer": "worsens_cancer",
+        "worse": "worsens_cancer",
+        "promotes_cancer": "worsens_cancer",
+        "promotes cancer": "worsens_cancer",
+        "improves_cancer_control": "improves_cancer_control",
+        "improves cancer control": "improves_cancer_control",
+        "improves": "improves_cancer_control",
+        "suppresses_cancer": "improves_cancer_control",
+        "suppresses cancer": "improves_cancer_control",
+        "context_dependent": "context_dependent",
+        "context dependent": "context_dependent",
+        "mixed": "context_dependent",
+        "dual": "context_dependent",
+        "unclear": "unclear",
+        "not_applicable": "not_applicable",
+        "not applicable": "not_applicable",
+    }
+    return mappings.get(text, "unclear")
+
+
 def _truncate_text(text: str, max_chars: int) -> str:
     text = re.sub(r"\s+", " ", text).strip()
     return text[:max_chars].strip()
@@ -257,6 +314,9 @@ def _truncate_text(text: str, max_chars: int) -> str:
 
 def _default_model_result(model_settings: dict[str, Any], text_source: str, error: str = "") -> dict[str, Any]:
     return {
+        "is_cancer_framing": False,
+        "exclusion_reason": "not_scored",
+        "ahr_signal_effect": "not_applicable",
         "model_label": "not_scored",
         "model_display_label": "Not scored",
         "model_confidence": math.nan,
@@ -266,34 +326,82 @@ def _default_model_result(model_settings: dict[str, Any], text_source: str, erro
         "model_provider": "ollama",
         "model_name": str(model_settings.get("model_name", "qwen2.5:7b")),
         "model_error": error,
+        "llm_prompt_version": str(model_settings.get("prompt_version", "v1")),
+        "final_plot_label": "not_scored",
+        "final_plot_display_label": "Not scored",
     }
 
 
 def _normalize_model_result(payload: dict[str, Any], model_settings: dict[str, Any], text_source: str) -> dict[str, Any]:
-    label = _normalize_llm_label(payload.get("label"))
+    is_cancer_framing = _coerce_bool(payload.get("is_cancer_framing", True), default=True)
+    signal_effect = _normalize_signal_effect(payload.get("ahr_signal_effect"))
+    derived_label = SIGNAL_EFFECT_TO_LABEL.get(signal_effect, "unclear")
+    raw_label = _normalize_llm_label(payload.get("label"))
+    label = derived_label if is_cancer_framing else raw_label
+    exclusion_reason_raw = str(payload.get("exclusion_reason", "none")).strip() or "none"
+    exclusion_reason = "none" if is_cancer_framing else slugify(exclusion_reason_raw) or "not_cancer_framing"
+    final_label = label if is_cancer_framing else "excluded_not_cancer_framing"
     return {
+        "is_cancer_framing": is_cancer_framing,
+        "exclusion_reason": exclusion_reason,
+        "ahr_signal_effect": signal_effect,
         "model_label": label,
         "model_display_label": stance_display_label(label),
         "model_confidence": _coerce_confidence(payload.get("confidence")),
         "model_rationale": str(payload.get("rationale", "")).strip(),
         "model_evidence_span": str(payload.get("evidence_span", "")).strip(),
+        "model_raw_label": raw_label,
         "model_source": text_source,
         "model_provider": "ollama",
         "model_name": str(model_settings.get("model_name", "qwen2.5:7b")),
         "model_error": "",
+        "llm_prompt_version": str(model_settings.get("prompt_version", "v1")),
+        "final_plot_label": final_label,
+        "final_plot_display_label": final_plot_display_label(final_label),
     }
 
 
 def _build_llm_prompt(*, title_text: str, abstract_text: str) -> str:
     return (
-        "Classify how this cancer-focused paper frames the aryl hydrocarbon receptor (AhR) in the text.\n"
-        "This is a framing task, not a truth judgment about biology.\n"
-        "Allowed labels:\n"
-        "- pro_tumor: AhR is framed as promoting tumor growth, survival, invasion, metastasis, immune evasion, or therapy resistance.\n"
-        "- anti_tumor: AhR is framed as suppressing tumor growth, preventing carcinogenesis, or supporting anti-tumor immunity.\n"
-        "- mixed_context: the text explicitly presents AhR as context-dependent, dual, or having both pro-tumor and anti-tumor roles.\n"
-        "- unclear: the text mentions AhR and cancer but does not clearly assign a directional role.\n"
-        "Return exactly one JSON object with keys: label and confidence.\n"
+        "You are classifying how a paper frames the role of the aryl hydrocarbon receptor (AhR) in cancer.\n"
+        "This is a mechanistic framing task, not a judgment about whether a therapy is good overall.\n"
+        "Step 1: decide whether this is actually a usable AhR-in-cancer framing paper.\n"
+        "Set is_cancer_framing=false if cancer is incidental, or if the text is mainly about toxicology, inflammation, fibrosis, organ injury, exposure biology, or another non-cancer topic without a clear claim about AhR's role in cancer.\n"
+        "Step 2: if is_cancer_framing=true, assign one label:\n"
+        "- pro_tumor: AhR is framed as promoting tumor growth, survival, invasion, metastasis, immune evasion, stemness, or therapy resistance.\n"
+        "- anti_tumor: AhR is framed as suppressing tumor growth, preventing carcinogenesis, promoting tumor cell death, or supporting anti-tumor immunity.\n"
+        "- mixed_context: the text explicitly says AhR has dual, paradoxical, tumor-type-specific, ligand-specific, or context-dependent roles.\n"
+        "- unclear: the text is cancer-relevant but does not clearly assign a directional AhR role.\n"
+        "Step 2a: decide the implied effect of MORE AhR signaling itself, using the key `ahr_signal_effect`.\n"
+        "Allowed values for ahr_signal_effect are: worsens_cancer, improves_cancer_control, context_dependent, unclear, not_applicable.\n"
+        "- worsens_cancer means more AhR signaling would worsen cancer in the paper's framing.\n"
+        "- improves_cancer_control means more AhR signaling would improve cancer control in the paper's framing.\n"
+        "- context_dependent means the paper explicitly presents dual, paradoxical, ligand-specific, tumor-type-specific, or context-dependent effects.\n"
+        "- unclear means the text is cancer-framing but does not support a clear directional role.\n"
+        "- not_applicable is only allowed when is_cancer_framing=false.\n"
+        "Step 2b: make the label match the signal effect exactly.\n"
+        "- worsens_cancer -> pro_tumor\n"
+        "- improves_cancer_control -> anti_tumor\n"
+        "- context_dependent -> mixed_context\n"
+        "- unclear -> unclear\n"
+        "Mechanistic rules:\n"
+        "- If AhR activation or agonism causes anti-tumor effects, label anti_tumor.\n"
+        "- If AhR inhibition or antagonism causes anti-tumor effects, label pro_tumor.\n"
+        "- If AhR activation or agonism causes tumor promotion, label pro_tumor.\n"
+        "- If AhR inhibition or antagonism causes tumor promotion or loss of tumor control, label anti_tumor.\n"
+        "- If an AhR antagonist helps, that usually means more AhR signaling would be worse for cancer.\n"
+        "- If an AhR agonist helps, that usually means more AhR signaling would improve cancer control.\n"
+        "- Do not classify by emotional tone or therapeutic desirability alone.\n"
+        "- The label refers to AhR's role, not whether the drug/intervention was beneficial.\n"
+        "- Do not confuse 'AhR agonist has anti-tumor efficacy' with pro_tumor; classify the implied role of AhR itself.\n"
+        "Worked examples:\n"
+        "- 'An AhR agonist suppresses melanoma growth' -> anti_tumor.\n"
+        "- 'An AhR antagonist reduces colorectal tumor burden' -> pro_tumor.\n"
+        "- 'AhR activation promotes metastasis' -> pro_tumor.\n"
+        "- 'AhR suppresses arsenic-induced malignant transformation' -> anti_tumor.\n"
+        "Before answering, verify that label is consistent with ahr_signal_effect.\n"
+        "Return exactly one JSON object with keys: is_cancer_framing, exclusion_reason, ahr_signal_effect, label, confidence, rationale, evidence_span.\n"
+        "Use exclusion_reason='none' when is_cancer_framing=true. Use a short snake_case reason when false.\n"
         "Confidence must be a number between 0 and 1.\n\n"
         f"TITLE: {title_text or '[none]'}\n"
         f"ABSTRACT: {abstract_text or '[none]'}"
@@ -313,15 +421,37 @@ def _build_llm_batch_prompt(items: list[dict[str, Any]]) -> str:
         ensure_ascii=False,
     )
     return (
-        "Classify how each cancer-focused paper frames the aryl hydrocarbon receptor (AhR) in the text.\n"
-        "This is a framing task, not a truth judgment about biology.\n"
+        "Classify how each paper frames the role of the aryl hydrocarbon receptor (AhR) in cancer.\n"
+        "This is a mechanistic framing task, not a judgment about whether an intervention is beneficial overall.\n"
+        "For each paper first decide whether it is a usable cancer-framing paper.\n"
+        "If cancer is incidental, or the text is mainly about toxicology, inflammation, fibrosis, organ injury, exposure biology, or another non-cancer topic without a clear AhR-in-cancer role claim, set is_cancer_framing=false.\n"
         "Allowed labels: pro_tumor, anti_tumor, mixed_context, unclear.\n"
-        "Definitions:\n"
-        "- pro_tumor: AhR is framed as promoting tumor growth, survival, invasion, metastasis, immune evasion, or therapy resistance.\n"
-        "- anti_tumor: AhR is framed as suppressing tumor growth, preventing carcinogenesis, or supporting anti-tumor immunity.\n"
-        "- mixed_context: the text explicitly presents AhR as context-dependent, dual, or having both pro-tumor and anti-tumor roles.\n"
-        "- unclear: the text mentions AhR and cancer but does not clearly assign a directional role.\n"
-        "Return exactly one JSON object with key `results`, whose value is a list of objects with keys: idx, label, confidence.\n"
+        "For each included paper, also return `ahr_signal_effect` with one of: worsens_cancer, improves_cancer_control, context_dependent, unclear, not_applicable.\n"
+        "Core decision rule: classify the implied effect of MORE AhR signaling itself.\n"
+        "- worsens_cancer -> pro_tumor.\n"
+        "- improves_cancer_control -> anti_tumor.\n"
+        "- context_dependent -> mixed_context.\n"
+        "- unclear -> unclear.\n"
+        "- not_applicable is only allowed when is_cancer_framing=false.\n"
+        "Mechanistic rules:\n"
+        "- If AhR activation or agonism causes anti-tumor effects, label anti_tumor.\n"
+        "- If AhR inhibition or antagonism causes anti-tumor effects, label pro_tumor.\n"
+        "- If AhR activation or agonism causes tumor promotion, label pro_tumor.\n"
+        "- If AhR inhibition or antagonism causes tumor promotion or loss of tumor control, label anti_tumor.\n"
+        "- If an AhR antagonist helps, that usually means more AhR signaling would be worse for cancer.\n"
+        "- If an AhR agonist helps, that usually means more AhR signaling would improve cancer control.\n"
+        "- If the paper explicitly presents dual, paradoxical, ligand-specific, tumor-type-specific, or context-dependent roles, label mixed_context.\n"
+        "- If the paper is cancer-relevant but the directional role of AhR is not clear, label unclear.\n"
+        "- Do not classify by emotional tone or therapeutic desirability alone.\n"
+        "- The label refers to AhR's role, not whether the drug/intervention was beneficial.\n"
+        "Worked examples:\n"
+        "- 'An AhR agonist suppresses melanoma growth' -> anti_tumor.\n"
+        "- 'An AhR antagonist reduces colorectal tumor burden' -> pro_tumor.\n"
+        "- 'AhR activation promotes metastasis' -> pro_tumor.\n"
+        "- 'AhR suppresses arsenic-induced malignant transformation' -> anti_tumor.\n"
+        "Make every label consistent with ahr_signal_effect.\n"
+        "Return exactly one JSON object with key `results`, whose value is a list of objects with keys: idx, is_cancer_framing, exclusion_reason, ahr_signal_effect, label, confidence.\n"
+        "Use exclusion_reason='none' when is_cancer_framing=true. Use a short snake_case reason when false.\n"
         "Confidence must be a number between 0 and 1.\n\n"
         f"PAPERS: {serialized_items}"
     )
@@ -331,6 +461,12 @@ def _single_response_schema() -> dict[str, Any]:
     return {
         "type": "object",
         "properties": {
+            "is_cancer_framing": {"type": "boolean"},
+            "exclusion_reason": {"type": "string"},
+            "ahr_signal_effect": {
+                "type": "string",
+                "enum": list(SIGNAL_EFFECT_TO_LABEL.keys()),
+            },
             "label": {
                 "type": "string",
                 "enum": list(STANCE_DISPLAY_LABELS.keys()),
@@ -338,8 +474,10 @@ def _single_response_schema() -> dict[str, Any]:
             "confidence": {
                 "type": "number",
             },
+            "rationale": {"type": "string"},
+            "evidence_span": {"type": "string"},
         },
-        "required": ["label", "confidence"],
+        "required": ["is_cancer_framing", "exclusion_reason", "ahr_signal_effect", "label", "confidence", "rationale", "evidence_span"],
         "additionalProperties": False,
     }
 
@@ -354,13 +492,19 @@ def _batch_response_schema() -> dict[str, Any]:
                     "type": "object",
                     "properties": {
                         "idx": {"type": "integer"},
+                        "is_cancer_framing": {"type": "boolean"},
+                        "exclusion_reason": {"type": "string"},
+                        "ahr_signal_effect": {
+                            "type": "string",
+                            "enum": list(SIGNAL_EFFECT_TO_LABEL.keys()),
+                        },
                         "label": {
                             "type": "string",
                             "enum": list(STANCE_DISPLAY_LABELS.keys()),
                         },
                         "confidence": {"type": "number"},
                     },
-                    "required": ["idx", "label", "confidence"],
+                    "required": ["idx", "is_cancer_framing", "exclusion_reason", "ahr_signal_effect", "label", "confidence"],
                     "additionalProperties": False,
                 },
             },
@@ -475,7 +619,7 @@ def _classify_batch_with_local_llm(
         }
 
 
-def build_cancer_stance_outputs(works: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict]:
+def build_cancer_stance_outputs(works: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict, pd.DataFrame]:
     settings = cancer_stance_settings()
     subset = works.loc[cancer_subset_mask(works, settings)].copy()
     if subset.empty:
@@ -582,47 +726,83 @@ def build_cancer_stance_outputs(works: pd.DataFrame) -> tuple[pd.DataFrame, pd.D
         _save_llm_cache(cache)
 
     labels_df["label_agreement"] = np.where(
-        labels_df["model_label"].eq("not_scored"),
+        labels_df["final_plot_label"].eq("not_scored"),
         "not_scored",
-        np.where(labels_df["rule_label"].eq(labels_df["model_label"]), "agree", "disagree"),
+        np.where(labels_df["rule_label"].eq(labels_df["final_plot_label"]), "agree", "disagree"),
     )
-    labels_df["rule_model_pair"] = labels_df["rule_display_label"] + " -> " + labels_df["model_display_label"]
+    labels_df["rule_model_pair"] = labels_df["rule_display_label"] + " -> " + labels_df["final_plot_display_label"]
 
     year_bin_width = int(settings.get("year_bin_width", 5))
     labels_df["time_bin"] = _assign_year_bins(labels_df["publication_year"], year_bin_width)
+    plot_df = labels_df[labels_df["is_cancer_framing"] & (labels_df["final_plot_label"] != "not_scored")].copy()
     trend = (
-        labels_df.groupby(["time_bin", "rule_label", "rule_display_label"], as_index=False)
+        plot_df.groupby(["time_bin", "final_plot_label", "final_plot_display_label"], as_index=False)
         .agg(n_papers=("work_id", "nunique"))
     )
-    totals = labels_df.groupby("time_bin", as_index=False).agg(bin_total=("work_id", "nunique"))
+    totals = plot_df.groupby("time_bin", as_index=False).agg(bin_total=("work_id", "nunique"))
     trend = trend.merge(totals, on="time_bin", how="left")
     trend["share"] = trend["n_papers"] / trend["bin_total"]
 
     comparison = (
-        labels_df[labels_df["model_label"] != "not_scored"]
-        .groupby(["rule_display_label", "model_display_label"], as_index=False)
+        labels_df[labels_df["final_plot_label"] != "not_scored"]
+        .groupby(["rule_display_label", "final_plot_display_label"], as_index=False)
         .agg(n_papers=("work_id", "nunique"))
         .sort_values("n_papers", ascending=False)
     )
-    agreement_scope = labels_df[(labels_df["model_label"] != "not_scored") & (labels_df["rule_label"] != "unclear")]
-    agreement_rate = float((agreement_scope["rule_label"] == agreement_scope["model_label"]).mean()) if not agreement_scope.empty else math.nan
+    agreement_scope = labels_df[(labels_df["final_plot_label"] != "not_scored") & (labels_df["rule_label"] != "unclear")]
+    agreement_rate = float((agreement_scope["rule_label"] == agreement_scope["final_plot_label"]).mean()) if not agreement_scope.empty else math.nan
+
+    audit_df = labels_df.copy()
+    high_conf_threshold = float(model_settings.get("audit_high_confidence_threshold", 0.85))
+    audit_df["audit_bucket"] = np.select(
+        [
+            audit_df["final_plot_label"].eq("excluded_not_cancer_framing"),
+            audit_df["label_agreement"].eq("disagree") & audit_df["model_confidence"].fillna(0).ge(high_conf_threshold),
+            audit_df["final_plot_label"].eq("anti_tumor") & audit_df["model_confidence"].fillna(0).ge(high_conf_threshold),
+            audit_df["final_plot_label"].eq("pro_tumor") & audit_df["model_confidence"].fillna(0).ge(high_conf_threshold),
+        ],
+        [
+            "excluded_not_cancer_framing",
+            "high_confidence_disagreement",
+            "high_confidence_anti_tumor",
+            "high_confidence_pro_tumor",
+        ],
+        default="other",
+    )
+    audit_priority = audit_df[audit_df["audit_bucket"] != "other"].copy()
+    audit_rank = {
+        "excluded_not_cancer_framing": 0,
+        "high_confidence_disagreement": 1,
+        "high_confidence_anti_tumor": 2,
+        "high_confidence_pro_tumor": 3,
+    }
+    audit_priority["audit_rank"] = audit_priority["audit_bucket"].map(audit_rank)
+    audit_priority = audit_priority.sort_values(
+        ["audit_rank", "model_confidence", "publication_year"],
+        ascending=[True, False, False],
+    ).drop(columns=["audit_rank"])
 
     summary = {
         "enabled": True,
         "n_cancer_subset": int(labels_df["work_id"].nunique()),
         "n_with_abstract": int(labels_df["has_abstract"].sum()),
         "abstract_coverage": float(labels_df["has_abstract"].mean()),
-        "n_model_scored": int((labels_df["model_label"] != "not_scored").sum()),
-        "n_model_failed": int((labels_df["model_label"] == "not_scored").sum()),
+        "n_model_scored": int((labels_df["final_plot_label"] != "not_scored").sum()),
+        "n_model_failed": int((labels_df["final_plot_label"] == "not_scored").sum()),
+        "n_llm_excluded_not_cancer_framing": int(labels_df["final_plot_label"].eq("excluded_not_cancer_framing").sum()),
+        "n_llm_included_for_plot": int(plot_df["work_id"].nunique()),
         "rule_model_agreement_excluding_unclear": agreement_rate,
         "rule_label_counts": Counter(labels_df["rule_display_label"]).most_common(),
         "model_label_counts": Counter(labels_df.loc[labels_df["model_label"] != "not_scored", "model_display_label"]).most_common(),
+        "final_plot_label_counts": Counter(labels_df.loc[labels_df["final_plot_label"] != "not_scored", "final_plot_display_label"]).most_common(),
+        "exclusion_reason_counts": Counter(labels_df.loc[labels_df["final_plot_label"] == "excluded_not_cancer_framing", "exclusion_reason"]).most_common(),
         "model_provider": "ollama",
         "model_name": str(model_settings.get("model_name", "qwen2.5:7b")),
         "model_endpoint": str(model_settings.get("endpoint", "http://127.0.0.1:11434/api/generate")),
+        "llm_prompt_version": str(model_settings.get("prompt_version", "v1")),
         "year_bin_width": year_bin_width,
     }
-    return labels_df, trend, comparison, summary
+    return labels_df, trend, comparison, summary, audit_priority
 
 
 def build_phrase_documents(works: pd.DataFrame) -> list[list[str]]:

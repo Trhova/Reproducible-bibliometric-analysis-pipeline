@@ -816,8 +816,8 @@ analysis:
       model:
         enabled: true
         endpoint: "http://127.0.0.1:11434/api/generate"
-        model_name: "qwen2.5:3b"
-        prompt_version: "v4"
+        model_name: "qwen2.5:7b"
+        prompt_version: "v8"
         temperature: 0.0
         num_ctx: 4096
         num_predict: 192
@@ -829,6 +829,7 @@ analysis:
         max_chars: 900
         save_every: 5
         progress_every: 25
+        audit_high_confidence_threshold: 0.9
         score_rule_labels: []
     phrase_map:
       enabled: true

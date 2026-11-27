@@ -136,7 +136,7 @@ The reporting step builds a combined PDF report in `output/reports/` that includ
 
 Optional figures can be generated and documented without adding them to the default report. To include them in the combined PDF, append their stems to `reporting.figure_order` in the active config.
 
-The optional cancer-stance workflow uses a local Ollama model for per-abstract structured classification as a sensitivity check against the rule-based labels. By default the config targets `qwen2.5:3b` at `http://127.0.0.1:11434/api/generate`, scores the full AhR+cancer subset when enough text is available, and caches classifications under `data/processed/` so reruns do not re-score the same papers. On CPU this step is still slow enough to be treated as a resumable long-running job rather than a lightweight analysis pass.
+The optional cancer-stance workflow uses a local Ollama model for per-abstract structured classification. By default the config targets `qwen2.5:7b` at `http://127.0.0.1:11434/api/generate`, scores the full AhR+cancer subset when enough text is available, and caches classifications under `data/processed/` so reruns do not re-score the same papers. The current prompt first decides whether a record is genuinely an AhR-in-cancer framing paper, then infers the effect of more AhR signaling before mapping that effect to `pro_tumor`, `anti_tumor`, `mixed_context`, or `unclear`. Off-target/incidental rows are retained in the review CSV but excluded from the plotted denominator. On CPU this step is still slow enough to be treated as a resumable long-running job rather than a lightweight analysis pass.
 
 To run only the cancer-stance LLM pass without recomputing the rest of the pipeline:
 
@@ -144,7 +144,7 @@ To run only the cancer-stance LLM pass without recomputing the rest of the pipel
 PYTHONPATH=src python3 -m bibliometric_pipeline.cli cancer-stance
 ```
 
-This writes `output/tables/cancer_stance_labels.csv`, including the paper title, abstract, the exact model input text, rule-based stance, local-LLM stance, and confidence values for later manual review.
+This writes `output/tables/cancer_stance_labels.csv`, including the paper title, abstract, exact model input text, rule-based stance, local-LLM stance, gating decision, inferred AhR-signal effect, exclusion reason, and confidence values for later manual review. It also writes `output/tables/cancer_stance_audit_priority.csv` for spot-checking excluded papers and high-confidence disagreements.
 
 The same step also writes Mermaid corpus-flow assets so the retention diagram can be reused in documentation or thesis materials.
 
@@ -166,4 +166,4 @@ For simple use cases, editing the query, validation, aliases, and stopwords may 
 - The advanced term-map figures are deliberately pruned for readability rather than exhaustiveness.
 - OpenAlex abstract coverage is incomplete, so some analyses rely on titles plus available metadata rather than abstracts alone.
 - Dictionary-based disease/application tagging is approximate and multi-label by design.
-- The cancer stance analysis is intentionally conservative: rule-based abstract/title framing is the primary result, while the local sentence-transformer layer is only a sensitivity check.
+- The cancer stance analysis is an auditable framing layer rather than biological ground truth; excluded non-cancer-framing rows remain in the review CSV for manual validation.

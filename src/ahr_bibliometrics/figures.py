@@ -1454,10 +1454,10 @@ def render_cancer_stance(summary: dict) -> dict:
         "mixed_context": BASE_COLORS["ochre"],
         "unclear": "#A8AFBA",
     }
-    model_labels = labels[labels["model_label"] != "not_scored"].copy()
+    model_labels = labels[labels["is_cancer_framing"].fillna(False) & labels["final_plot_label"].isin(order)].copy()
     model_labels["bin_start"] = model_labels["time_bin"].str.split("-").str[0].astype(int)
     trend = (
-        model_labels.groupby(["time_bin", "bin_start", "model_label"], as_index=False)
+        model_labels.groupby(["time_bin", "bin_start", "final_plot_label"], as_index=False)
         .agg(n_papers=("work_id", "nunique"))
     )
     totals = (
@@ -1477,7 +1477,7 @@ def render_cancer_stance(summary: dict) -> dict:
         gridspec_kw={"height_ratios": [3.0, 1.0], "hspace": 0.08},
     )
     for label in order:
-        subset = trend[trend["model_label"] == label].copy()
+        subset = trend[trend["final_plot_label"] == label].copy()
         subset = totals[["time_bin", "bin_start"]].merge(
             subset[["time_bin", "share"]],
             on="time_bin",
@@ -1494,12 +1494,12 @@ def render_cancer_stance(summary: dict) -> dict:
         )
     axes[0].set_ylim(0, 1.0)
     axes[0].yaxis.set_major_formatter(PercentFormatter(1.0))
-    axes[0].set_ylabel("Share of cancer subset")
+    axes[0].set_ylabel("Share of included cancer-framing papers")
     axes[0].set_title(f"How a Local LLM Frames {short_name} in Cancer Literature", loc="left", pad=12)
     axes[0].text(
         0.0,
         1.01,
-        f"Cancer-related subset: {stance_summary['n_cancer_subset']:,} papers; LLM-scored papers: {stance_summary['n_model_scored']:,}; model: {stance_summary.get('model_name', 'qwen2.5:3b')}.",
+        f"Cancer-related subset: {stance_summary['n_cancer_subset']:,} papers; included for plot: {stance_summary['n_llm_included_for_plot']:,}; excluded as not cancer-framing: {stance_summary['n_llm_excluded_not_cancer_framing']:,}.",
         transform=axes[0].transAxes,
         fontsize=10.1,
         color=BASE_COLORS["slate"],
@@ -1519,32 +1519,33 @@ def render_cancer_stance(summary: dict) -> dict:
     save_figure(fig, "figure_11_cancer_stance_over_time")
     metadata = _methods_common(summary) | {
         "title": f"Figure 11. Local-LLM framing of {short_name} in cancer-focused literature over time",
-        "purpose": f"Summarizes how a local open-source LLM classifies cancer-focused {short_name} papers as pro-tumor, anti-tumor, mixed/context-dependent, or unclear, and how that framing shifts over time.",
+        "purpose": f"Summarizes how a local open-source LLM classifies cancer-framing {short_name} papers as pro-tumor, anti-tumor, mixed/context-dependent, or unclear, and how that framing shifts over time after excluding off-target/incidental records.",
         "analysis_steps": [
             "The validated corpus was filtered to papers carrying either the `Cancer` disease tag or the `cancer` focus tag.",
-            f"Cancer-focused papers with sufficient title/abstract text were sent to a local Ollama model (`{stance_summary.get('model_name', 'qwen2.5:3b')}`) with a fixed four-class JSON prompt.",
-            "The LLM was asked to classify how each paper framed AhR in cancer as pro-tumor, anti-tumor, mixed/context-dependent, or unclear.",
+            f"Cancer-focused papers with sufficient title/abstract text were sent to a local Ollama model (`{stance_summary.get('model_name', 'qwen2.5:3b')}`) with a gated JSON prompt.",
+            "The LLM first decided whether each record was genuinely an AhR-in-cancer framing paper, then assigned pro-tumor, anti-tumor, mixed/context-dependent, or unclear labels only to includable records.",
+            "The prompt explicitly instructed the model to use mechanistic AhR-role logic, including agonist-versus-antagonist consequences, rather than therapeutic desirability alone.",
             "Model outputs were cached to disk so the long-running inference step could be resumed without rescoring completed papers.",
+            "Rows flagged as not cancer-framing were retained in the review CSV and audit table but excluded from the plotted denominator.",
             "Counts were aggregated in fixed five-year bins and converted to within-bin shares for plotting.",
-            "Rule-based labels were retained only as an audit/comparison table and were not used to draw the plotted lines.",
         ],
         "thresholds": [
-            f"The cancer-focused subset contained {stance_summary['n_cancer_subset']:,} papers, of which {stance_summary['n_model_scored']:,} were scored by the local LLM.",
+            f"The cancer-focused subset contained {stance_summary['n_cancer_subset']:,} papers; {stance_summary['n_llm_included_for_plot']:,} were included in the Figure 11 denominator and {stance_summary['n_llm_excluded_not_cancer_framing']:,} were excluded as not truly cancer-framing.",
             f"Abstracts were available for {stance_summary['n_with_abstract']:,} papers ({stance_summary['abstract_coverage']:.0%}); title fallback was used only when the abstract text was missing or too short.",
-            f"Agreement between the rule-based and LLM labels excluding rule-`Unclear` papers was {stance_summary.get('rule_model_agreement_excluding_unclear', float('nan')):.1%}.",
+            f"Agreement between the rule-based labels and the gated LLM final plot labels excluding rule-`Unclear` papers was {stance_summary.get('rule_model_agreement_excluding_unclear', float('nan')):.1%}.",
         ],
         "plotting": [
-            "Colored lines show the within-bin share of LLM-assigned stance classes across the cancer-focused subset.",
-            "A lower bar panel shows the number of LLM-scored cancer-focused papers in each bin so denominator changes remain visible.",
+            "Colored lines show the within-bin share of LLM-assigned stance classes across only the included cancer-framing subset.",
+            "A lower bar panel shows the number of included cancer-framing papers in each bin so denominator changes remain visible.",
             "Anti-tumor and pro-tumor classes use contrasting teal and brick colors, while mixed/context-dependent and unclear are de-emphasized with ochre and gray.",
         ],
         "interpretation": [
             "This figure should be read as an LLM-assisted literature-framing analysis of abstracts and titles, not a direct vote on the true biological role of AhR in cancer.",
-            "A high mixed/context-dependent share indicates that the model frequently interprets the cancer literature as emphasizing conditional or dual roles rather than a single directional effect.",
+            "A high mixed/context-dependent share indicates that the model frequently interprets the included cancer literature as emphasizing conditional or dual roles rather than a single directional effect.",
         ],
         "caveats": _methods_common(summary)["caveats"] + [
-            "The LLM labels are not a gold standard and should be treated as machine-assisted interpretations that require manual spot-checking in the exported review table.",
-            "The relatively low rule-versus-LLM agreement indicates that the model often reads the same papers more cautiously or more context-dependently than the rule-based system.",
+            "The LLM labels are not a gold standard and should be treated as machine-assisted interpretations that require manual spot-checking in the exported review and audit tables.",
+            "The exclusion gate can remove papers that truly belong in the cancer subset if their titles/abstracts frame the cancer link only indirectly.",
             "Abstract coverage is incomplete, so some cancer-focused papers were classified using title fallback rather than full abstract text.",
         ],
     }
